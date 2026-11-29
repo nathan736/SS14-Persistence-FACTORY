@@ -160,10 +160,14 @@ public abstract partial class SharedStationTeleporterSystem : EntitySystem
             : Loc.GetString("teleporter-console-chip-examine-null"));
     }
 
+
     private void OnLinkedChanged(Entity<StationTeleporterComponent> ent, ref LinkedEntityChangedEvent args)
     {
         var xform = Transform(ent);
-        if (args.NewLinks.Count > 0)
+        var isLinked = Link.GetLink(ent.Owner, out _);
+
+        // Only update audio when the link state actually changes.
+        if (isLinked)
         {
             _appearance.SetData(ent, TeleporterPortalVisuals.Color, ent.Comp.PortalColor);
             _ambient.SetAmbience(ent, true);
@@ -176,12 +180,18 @@ public abstract partial class SharedStationTeleporterSystem : EntitySystem
         }
 
         if (TryComp<LinkedEntityComponent>(ent.Owner, out var linked))
+        {
             foreach (var link in linked.LinkedEntities)
+            {
                 if (!Pid.TryResolveId(link, out _))
                     Link.TrySever(ent.Owner, link);
+            }
+        }
 
         RefreshAllConsoles();
     }
+
+
 
     /// <summary>
     /// A teleporter only works while it is powered and anchored.
@@ -277,16 +287,13 @@ public abstract partial class SharedStationTeleporterSystem : EntitySystem
             if (!_container.TryGetContainer(consoleUid, console.ChipStorageName, out var container))
                 continue;
 
-            var consoleCoords = _transform.GetWorldPosition(consoleUid);
-
             foreach (var chipUid in container.ContainedEntities)
             {
                 if (!TryComp<TeleporterChipComponent>(chipUid, out var chip) ||
                     !Pid.TryResolveId<StationTeleporterComponent>(chip.ConnectedTeleporter, out var connected))
                     continue;
 
-                var sqrDist = (consoleCoords - _transform.GetWorldPosition(connected.Owner)).LengthSquared();
-                if (sqrDist > chip.MaxConnectDistance * chip.MaxConnectDistance)
+                if (!IsInRange(consoleUid, connected.Owner, chip.MaxConnectDistance))
                     blocked.Add(connected.Owner);
             }
         }
