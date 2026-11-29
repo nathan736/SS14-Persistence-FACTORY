@@ -60,22 +60,27 @@ public sealed partial class LinkedEntitySystem : EntitySystem
         firstLink.DeleteOnEmptyLinks = deleteOnEmptyLinks;
         secondLink.DeleteOnEmptyLinks = deleteOnEmptyLinks;
 
+        // Add both sides independently. Chaining the two Add calls with && would skip the second one when the
+        // first side already holds the link (a half-link), leaving the pair broken.
+        var addedFirst = firstLink.LinkedEntities.Add(secondPid);
+        var addedSecond = secondLink.LinkedEntities.Add(firstPid);
+
+        // Already fully linked, nothing changed.
+        if (!addedFirst && !addedSecond)
+            return false;
+
+        // Only touch the visuals once the link really changed, so they can't show a portal that doesn't exist.
         _appearance.SetData(first, LinkedEntityVisuals.HasAnyLinks, true);
         _appearance.SetData(second, LinkedEntityVisuals.HasAnyLinks, true);
 
         Dirty(first, firstLink);
         Dirty(second, secondLink);
 
-        if (firstLink.LinkedEntities.Add(secondPid) && secondLink.LinkedEntities.Add(firstPid))
-        {
-            var firstEv = new LinkedEntityChangedEvent(firstLink.LinkedEntities);
-            RaiseLocalEvent(first, ref firstEv);
-            var secondEv = new LinkedEntityChangedEvent(secondLink.LinkedEntities);
-            RaiseLocalEvent(second, ref secondEv);
-            return true;
-        }
-
-        return false;
+        var firstEv = new LinkedEntityChangedEvent(firstLink.LinkedEntities);
+        RaiseLocalEvent(first, ref firstEv);
+        var secondEv = new LinkedEntityChangedEvent(secondLink.LinkedEntities);
+        RaiseLocalEvent(second, ref secondEv);
+        return true;
     }
 
     /// <summary>
@@ -120,8 +125,11 @@ public sealed partial class LinkedEntitySystem : EntitySystem
         if (!Resolve(second, ref secondLink))
             return false;
 
-        var success = _pid.TryGetId(first, out var firstId) && secondLink.LinkedEntities.Remove(firstId) &&
-                      _pid.TryGetId(second, out var secondId) && firstLink.LinkedEntities.Remove(secondId);
+        // Remove each side independently. Chaining the removals with && would skip the second one when the
+        // first fails (a half-link), leaving a stale entry that can never be cleared this way.
+        var removedFromFirst = _pid.TryGetId(second, out var secondId) && firstLink.LinkedEntities.Remove(secondId);
+        var removedFromSecond = _pid.TryGetId(first, out var firstId) && secondLink.LinkedEntities.Remove(firstId);
+        var success = removedFromFirst && removedFromSecond; // true only if they were fully linked to each other
 
         _appearance.SetData(first, LinkedEntityVisuals.HasAnyLinks, firstLink.LinkedEntities.Any());
         _appearance.SetData(second, LinkedEntityVisuals.HasAnyLinks, secondLink.LinkedEntities.Any());

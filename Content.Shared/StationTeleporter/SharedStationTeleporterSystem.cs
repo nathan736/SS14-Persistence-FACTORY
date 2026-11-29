@@ -45,16 +45,18 @@ public abstract partial class SharedStationTeleporterSystem : EntitySystem
         SubscribeLocalEvent<StationTeleporterComponent, PowerChangedEvent>(OnPowerChanged);
         SubscribeLocalEvent<StationTeleporterComponent, LinkedEntityChangedEvent>(OnLinkedChanged);
         SubscribeLocalEvent<StationTeleporterComponent, InteractUsingEvent>(OnInteractUsing);
+        SubscribeLocalEvent<StationTeleporterComponent, AnchorStateChangedEvent>(OnAnchorChanged);
 
         SubscribeLocalEvent<TeleporterChipComponent, ExaminedEvent>(OnChipExamined);
     }
 
     protected void RefreshAllConsoles()
     {
+        VerifyTeleporterStates();
+
         var query = EntityQueryEnumerator<StationTeleporterConsoleComponent>();
         while (query.MoveNext(out var uid, out var console))
         {
-            VerifyTeleporterState((uid, console));
             UpdateUserInterface((uid, console));
         }
     }
@@ -79,7 +81,10 @@ public abstract partial class SharedStationTeleporterSystem : EntitySystem
         //If the pressed teleporter is linked to another - cut this connection.
         {
             Link.TryUnlink(teleporter.Value, linkedEnt.Owner);
+            // Manual unlink: forget the link on both ends, so the periodic re-check doesn't restore it.
             stationTeleporterComponent?.LastLink = PersistentIdentifierSystem.EmptyId;
+            if (TryComp<StationTeleporterComponent>(linkedEnt.Owner, out var otherStationTeleporter))
+                otherStationTeleporter.LastLink = PersistentIdentifierSystem.EmptyId;
         }
         else //If the pressed teleporter is not connected to anything...
         {
@@ -98,7 +103,7 @@ public abstract partial class SharedStationTeleporterSystem : EntitySystem
 
     private void LinkTeleporters(Entity<StationTeleporterConsoleComponent> console, EntityUid a, EntityUid b)
     {
-        if (!Power.IsPowered(a) || !Power.IsPowered(b))
+        if (!IsOperational(a) || !IsOperational(b))
             return;
 
         var aComp = TryComp<StationTeleporterComponent>(a, out var aTeleporter);
@@ -178,6 +183,32 @@ public abstract partial class SharedStationTeleporterSystem : EntitySystem
         RefreshAllConsoles();
     }
 
+    /// <summary>
+    /// A teleporter only works while it is powered and anchored.
+    /// </summary>
+    private bool IsOperational(EntityUid uid)
+    {
+        return Transform(uid).Anchored && Power.IsPowered(uid);
+    }
+
+    private void OnAnchorChanged(Entity<StationTeleporterComponent> ent, ref AnchorStateChangedEvent args)
+    {
+        if (!args.Anchored)
+        {
+            // Unanchored: shut the link down. LastLink is kept, so it comes back once the teleporter is
+            // anchored and powered again.
+            if (Link.GetLink(ent, out var link) && Pid.TryResolveId(link.Value, out var linkedEnt))
+                Link.TryUnlink(ent, linkedEnt.Owner);
+        }
+        else
+        {
+            TryRestoreLink(ent);
+        }
+
+        RefreshVisuals(ent);
+        RefreshAllConsoles();
+    }
+
     private void OnPowerChanged(Entity<StationTeleporterComponent> ent, ref PowerChangedEvent args)
     {
         if (!args.Powered)
@@ -191,11 +222,19 @@ public abstract partial class SharedStationTeleporterSystem : EntitySystem
         RefreshAllConsoles();
     }
 
-    protected bool TryRestoreLink(Entity<StationTeleporterComponent> ent)
+    /// <summary>
+    /// Re-links this teleporter to the one it was last linked with.
+    /// </summary>
+    /// <param name="requirePower">
+    /// If true, both ends must currently be powered. Used when power returns, so that the link is only
+    /// restored once both teleporters are back up. Map-load restore passes false, since power networks
+    /// have not been calculated yet at that point.
+    /// </param>
+    protected bool TryRestoreLink(Entity<StationTeleporterComponent> ent, bool requirePower = true)
     {
         if (ent.Comp.LastLink == PersistentIdentifierSystem.EmptyId ||
             !Pid.TryResolveId<StationTeleporterComponent>(ent.Comp.LastLink, out var target) ||
-            Power.IsPowered(ent.Owner) || Power.IsPowered(target.Owner) ||
+            requirePower && (!IsOperational(ent.Owner) || !IsOperational(target.Owner)) ||
             Link.GetLink(ent.Owner, out _) || Link.GetLink(target.Owner, out _))
             return false;
 
@@ -222,33 +261,74 @@ public abstract partial class SharedStationTeleporterSystem : EntitySystem
         return (consoleCoords.Position - targetCoords.Position).LengthSquared() <= range * range;
     }
 
-    private void VerifyTeleporterState(Entity<StationTeleporterConsoleComponent> console)
+    /// <summary>
+    /// Cuts links of teleporters that a console holding their chip is too far away from, and restores
+    /// links (from <see cref="StationTeleporterComponent.LastLink"/>) once both ends are back in range and powered.
+    /// A range cut keeps LastLink, so the link comes back by itself when the range problem goes away.
+    /// </summary>
+    private void VerifyTeleporterStates()
     {
-        var teleporters = new List<(Entity<StationTeleporterComponent> teleporter, Entity<TeleporterChipComponent> chip)>();
-        if (_container.TryGetContainer(console, console.Comp.ChipStorageName, out var container))
+        // Teleporters that must not be linked right now: a console holding their chip is too far away, or they are unanchored.
+        var blocked = new HashSet<EntityUid>();
+
+        var consoleQuery = EntityQueryEnumerator<StationTeleporterConsoleComponent>();
+        while (consoleQuery.MoveNext(out var consoleUid, out var console))
         {
-            foreach (var entity in container.ContainedEntities)
+            if (!_container.TryGetContainer(consoleUid, console.ChipStorageName, out var container))
+                continue;
+
+            var consoleCoords = _transform.GetWorldPosition(consoleUid);
+
+            foreach (var chipUid in container.ContainedEntities)
             {
-                if (!TryComp<TeleporterChipComponent>(entity, out var chipComp) ||
-                    !Pid.TryResolveId<StationTeleporterComponent>(chipComp.ConnectedTeleporter, out var connected) ||
-                    !Link.GetLink(connected, out _)) // I don't care about non-connected portals.
+                if (!TryComp<TeleporterChipComponent>(chipUid, out var chip) ||
+                    !Pid.TryResolveId<StationTeleporterComponent>(chip.ConnectedTeleporter, out var connected))
                     continue;
 
-                teleporters.Add((connected, (entity, chipComp)));
+                var sqrDist = (consoleCoords - _transform.GetWorldPosition(connected.Owner)).LengthSquared();
+                if (sqrDist > chip.MaxConnectDistance * chip.MaxConnectDistance)
+                    blocked.Add(connected.Owner);
             }
         }
 
-        var consoleCoords = _transform.GetWorldPosition(console.Owner);
-
-        foreach (var (teleporter, chip) in teleporters)
+        // Unanchored teleporters can't hold a link either (safety net in case the anchor event was missed).
+        var anchorQuery = EntityQueryEnumerator<StationTeleporterComponent, TransformComponent>();
+        while (anchorQuery.MoveNext(out var anchorUid, out _, out var anchorXform))
         {
-            var teleporterCoords = _transform.GetWorldPosition(teleporter);
-            var sqrDist = (consoleCoords - teleporterCoords).LengthSquared();
-            if (!Link.GetLink(teleporter.Owner, out var link) || !Pid.TryResolveId(link.Value, out var linkEnt) ||
-                sqrDist <= chip.Comp.MaxConnectDistance * chip.Comp.MaxConnectDistance)
+            if (!anchorXform.Anchored)
+                blocked.Add(anchorUid);
+        }
+
+        // Cut links of blocked teleporters. LastLink is kept on purpose so the link can be restored later.
+        foreach (var uid in blocked)
+        {
+            if (!Link.GetLink(uid, out var link) || !Pid.TryResolveId(link.Value, out var linkEnt))
                 continue;
 
-            Link.TryUnlink(teleporter, linkEnt.Owner);
+            Link.TryUnlink(uid, linkEnt.Owner);
+        }
+
+        // Restore links that were cut (power loss or range) once both ends are back in range and powered.
+        // Collected first, since linking raises events that can refresh consoles again.
+        var toRestore = new List<Entity<StationTeleporterComponent>>();
+        var teleporterQuery = EntityQueryEnumerator<StationTeleporterComponent>();
+        while (teleporterQuery.MoveNext(out var uid, out var teleporter))
+        {
+            if (teleporter.LastLink == PersistentIdentifierSystem.EmptyId ||
+                blocked.Contains(uid) ||
+                Link.GetLink(uid, out _))
+                continue;
+
+            toRestore.Add((uid, teleporter));
+        }
+
+        foreach (var ent in toRestore)
+        {
+            if (Pid.TryResolveId<StationTeleporterComponent>(ent.Comp.LastLink, out var target) &&
+                blocked.Contains(target.Owner))
+                continue;
+
+            TryRestoreLink(ent);
         }
     }
 }

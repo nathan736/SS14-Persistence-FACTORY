@@ -41,7 +41,7 @@ public sealed partial class StationTeleporterSystem : SharedStationTeleporterSys
         var portalQuery = EntityQueryEnumerator<StationTeleporterComponent>();
         while (portalQuery.MoveNext(out var uid, out var teleporter))
         {
-            if (!TryRestoreLink((uid, teleporter)))
+            if (!TryRestoreLink((uid, teleporter), requirePower: false))
                 teleporter.LastLink = PersistentIdentifierSystem.EmptyId;
 
             RefreshVisuals((uid, teleporter));
