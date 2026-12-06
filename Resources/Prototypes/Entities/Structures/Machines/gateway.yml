@@ -43,6 +43,13 @@
         layer:
         - WallLayer
         hard: false
+      # Proximity zone used by StationTeleporterSystem to preload the destination for nearby players.
+      preloadFixture:
+        shape: !type:PhysShapeCircle
+          radius: 12
+        mask:
+        - MobLayer
+        hard: false
   - type: Appearance
   - type: StationTeleporter
     portalLayerMap: "portal"

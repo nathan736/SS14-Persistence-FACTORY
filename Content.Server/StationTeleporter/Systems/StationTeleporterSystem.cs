@@ -54,14 +54,20 @@ public sealed partial class StationTeleporterSystem : SharedStationTeleporterSys
         var consoleQuery = EntityQueryEnumerator<StationTeleporterConsoleComponent>();
         while (consoleQuery.MoveNext(out var uid, out var console))
             AutoLink((uid, console));
+
+        ClearStalePreloadCameras();
     }
 
     public override void Update(float frameTime)
     {
+        // Has its own, faster interval.
+        UpdatePreloadScales();
+
         if (_time.CurTime < _nextUpdateTime)
             return;
         _nextUpdateTime = _time.CurTime + _updateInterval;
 
         RefreshAllConsoles();
+        UpdatePreload();
     }
 }

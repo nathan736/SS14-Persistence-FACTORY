@@ -56,6 +56,13 @@
         layer:
         - WallLayer
         hard: false
+      # Proximity zone used by StationTeleporterSystem to preload the destination for nearby players.
+      preloadFixture:
+        shape: !type:PhysShapeCircle
+          radius: 12
+        mask:
+        - MobLayer
+        hard: false
   - type: Appearance
   - type: StationTeleporter
     portalLayerMap: "portal"
@@ -67,6 +74,19 @@
     radius: 3
     energy: 1
   - type: LitOnPowered
+
+# Invisible camera spawned at a teleporter's destination, one per nearby player, so the destination area can be
+# preloaded gradually. See StationTeleporterSystem.Preload.cs.
+- type: entity
+  id: TeleporterPreloadCamera
+  categories: [ HideSpawnMenu ]
+  name: teleporter preload camera
+  components:
+  - type: Visibility
+    layer: 8 # Same as the admin camera: don't network this entity to ordinary players.
+  - type: Eye
+    drawFov: false
+  - type: PreloadCamera
 
 - type: entity
   parent: StationTeleporter

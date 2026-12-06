@@ -37,7 +37,6 @@ public abstract partial class SharedStationTeleporterSystem : EntitySystem
     [Dependency] private SharedTransformSystem _transform = default!;
     [Dependency] private INetManager _net = default!;
 
-
     [Dependency] private EntityQuery<LabelComponent> _labelQuery = default!;
     private bool _refreshingConsoles;
 
@@ -452,4 +451,4 @@ public abstract partial class SharedStationTeleporterSystem : EntitySystem
         return range;
     }
 
-}
+    }
